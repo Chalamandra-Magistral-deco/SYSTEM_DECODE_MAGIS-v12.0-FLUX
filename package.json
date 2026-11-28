@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "docs:generate": "node scripts/generate-api-reference.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.29.1",
