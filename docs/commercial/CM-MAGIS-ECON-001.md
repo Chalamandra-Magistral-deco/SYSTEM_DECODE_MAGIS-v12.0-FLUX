@@ -132,3 +132,36 @@ Si no hay datos suficientes, guardar coste NULL y cost_basis='unknown'. Si se us
 Este documento no aplica migraciones, no conecta ni modifica un proyecto Supabase, no cambia datos de producción, no configura tarifas, no realiza despliegues y no declara ingresos ni márgenes reales.
 
 La migración SQL debe generarse desde el repositorio local mediante `supabase migration new provider_usage_events`, probarse en la base local y revisarse antes de incorporarse a esta rama. No aplicar directamente a producción.
+
+## 11. Mapa de ejecución verificado en código
+
+Inspección de solo lectura de `api/gemini.js`, `api/live-token.js` y `lib/provider-config.js` en la rama de esta PR. Este mapa refleja llamadas observadas en el código; no acredita consumo, facturación ni funcionamiento en producción.
+
+| Capacidad | Endpoint / llamada observada | Proveedor | Modelo configurado |
+|---|---|---|---|
+| text | `api/gemini.js` → `groq.chat.completions.create` | Groq | `llama-3.3-70b-versatile` |
+| thinking | `api/gemini.js` → `groq.chat.completions.create` | Groq | `deepseek-r1-distill-llama-70b` |
+| search | `api/gemini.js` → `ai.models.generateContent` + Google Search grounding | Gemini | `gemini-2.5-flash` |
+| image | `api/gemini.js` → REST `/v1beta/interactions` | Gemini | `gemini-3.1-flash-image` |
+| speech | `api/gemini.js` → REST `/openai/v1/audio/speech` | Groq | `playai-tts` |
+| videoStart | `api/gemini.js` → `ai.models.generateVideos` | Gemini | `veo-3.1-generate-preview` |
+| videoAnalysis | `api/gemini.js` → `ai.models.generateContent` | Gemini | `gemini-2.5-flash` |
+| live | `api/live-token.js` → REST `/v1beta/auth_tokens` | Gemini | `gemini-3.8-live` |
+
+### Hallazgos que condicionan la implementación
+
+1. `providerForAction()` solo clasifica `text`, `thinking` y `speech` como Groq; las demás acciones del endpoint principal se enrutan a Gemini. La capacidad `live` se ejecuta en otro endpoint y no pasa por ese router.
+2. `videoStatus` consulta `ai.operations.getVideosOperation()` y no debita créditos en esa petición. Debe modelarse como evento de sondeo separado o excluirse del coste facturable de generación hasta verificar si el proveedor cobra esas consultas.
+3. `api/gemini.js` genera un `operationId` por petición facturable y lo reutiliza para el débito y eventual reembolso. Para múltiples llamadas al proveedor dentro de una operación, el evento necesita su propio `event_key` y `attempt`; no debe reutilizarse `operationId` como clave única del evento.
+4. `api/live-token.js` crea su propio `operationId`, debita créditos y llama al endpoint de emisión de token. La emisión del token no demuestra que el navegador haya obtenido permiso de micrófono ni que una sesión Live haya comenzado o terminado.
+5. Los manejadores actuales devuelven resultados funcionales, pero no propagan de forma uniforme metadatos de uso del proveedor. La instrumentación deberá capturar esos metadatos en el límite de cada llamada, sin guardar prompts, audio, imágenes, vídeos ni secretos.
+6. `lib/commercial.js` ya dispone de `createServiceClient()`; la futura escritura del evento debe ser exclusivamente server-side y no modificar la semántica de `credit_ledger`, `consume_credits` ni `refund_execution_credits`.
+
+### Orden de implementación derivado
+
+- A. Definir un helper server-side de registro que reciba proveedor, modelo, capacidad, intento, estado y métricas opcionales; el fallo de observabilidad no debe provocar un segundo débito ni convertir un resultado exitoso del proveedor en un fallo comercial.
+- B. Instrumentar primero text, thinking, search, image y speech, que tienen una llamada de proveedor identificable por petición.
+- C. Instrumentar videoStart y videoAnalysis, distinguiendo inicio, sondeo, finalización y reintentos.
+- D. Instrumentar live-token como evento de emisión; no atribuir duración ni coste de sesión sin telemetría posterior.
+- E. Añadir migración y pruebas de integración únicamente cuando exista una base no productiva activa. No desplegar ni aplicar cambios a producción.
+
