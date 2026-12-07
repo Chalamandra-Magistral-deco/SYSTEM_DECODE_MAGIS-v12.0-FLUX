@@ -17,6 +17,6 @@ export interface FeedbackEvent {
   durationMs: number;
   model: string;
   errorCode?: OperationErrorCode;
-  retry: boolean;
+  retry: number;
   rating?: number;
 }

@@ -106,7 +106,7 @@ const MediaStudio: React.FC = () => {
                 durationMs: Date.now() - startedAt,
                 model: 'veo-3.1-generate-preview',
                 ...(result.status === 'FAILED' ? { errorCode: 'PROVIDER_ERROR' as const } : {}),
-                retry,
+                retry: retry ?? 0,
             };
             if (result.status === 'READY') {
                 videoOperation.settleTimedOut({
@@ -183,7 +183,7 @@ const MediaStudio: React.FC = () => {
                         status: 'READY',
                         durationMs: Date.now() - startedAt,
                         model: 'veo-3.1-generate-preview',
-                        retry: isRetry,
+                        retry: isRetry ? 1 : 0,
                     };
                     await saveFeedback(event);
                 }
@@ -260,7 +260,7 @@ const MediaStudio: React.FC = () => {
                     durationMs: Date.now() - startedAt,
                     model: 'veo-3.1-generate-preview',
                     errorCode: error.code,
-                    retry: isRetry,
+                    retry: isRetry ? 1 : 0,
                 };
                 await saveFeedback(event);
             }

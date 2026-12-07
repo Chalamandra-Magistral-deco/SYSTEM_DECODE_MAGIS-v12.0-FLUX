@@ -20,22 +20,26 @@ type OperationRunner<TResult> = (context: OperationContext) => Promise<TResult>;
 
 const ALLOWED_TRANSITIONS: Record<OperationStatus, OperationStatus[]> = {
   IDLE: ['VALIDATING'],
-  VALIDATING: ['STARTING', 'FAILED', 'CANCELLED'],
-  STARTING: ['RUNNING', 'FAILED', 'TIMEOUT', 'CANCELLED'],
-  RUNNING: ['POLLING', 'READY', 'FAILED', 'TIMEOUT', 'CANCELLED'],
-  POLLING: ['POLLING', 'READY', 'FAILED', 'TIMEOUT', 'CANCELLED'],
-  READY: ['VALIDATING', 'IDLE'],
+  PENDING: ['PROCESSING', 'CANCELLED'],
+  VALIDATING: ['FAILED', 'STARTING', 'CANCELLED'],
+  STARTING: ['TIMEOUT', 'RUNNING', 'FAILED', 'CANCELLED'],
+  PROCESSING: ['RUNNING', 'COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED'],
+  RUNNING: ['TIMEOUT', 'FAILED', 'READY', 'POLLING', 'CANCELLED'],
+  POLLING: ['PROCESSING', 'TIMEOUT', 'FAILED', 'CANCELLED'],
+  COMPLETED: ['READY'],
+  READY: [],
   FAILED: ['VALIDATING', 'IDLE'],
   TIMEOUT: ['VALIDATING', 'IDLE', 'READY', 'FAILED'],
-  CANCELLED: ['VALIDATING', 'IDLE'],
+  CANCELLED: ['IDLE', 'VALIDATING'],
 };
 
 const createInitialState = <TResult,>(): OperationState<TResult> => ({
   status: 'IDLE',
   requestId: '',
-  attempt: 0,
-  retry: false,
+  retry: 0,
   elapsedMs: 0,
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
 });
 
 export const useOperation = <TResult,>() => {
@@ -71,10 +75,11 @@ export const useOperation = <TResult,>() => {
     setState({
       status: 'IDLE',
       requestId,
-      attempt: 0,
-      retry,
+      retry: typeof retry === "boolean" ? (retry ? 1 : 0) : (retry ?? 0),
       startedAt,
       elapsedMs: 0,
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
     });
 
     try {
