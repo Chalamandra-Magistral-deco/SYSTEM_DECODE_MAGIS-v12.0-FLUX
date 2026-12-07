@@ -45,3 +45,52 @@ describe('calculateMatrixCode', () => {
     expect(calculateMatrixCode(day, month, year)).toBe('');
   });
 });
+
+describe('numerical boundaries and determinism', () => {
+  test.each([
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    1.5,
+    Number.MIN_VALUE,
+    -1,
+    Number.MAX_SAFE_INTEGER + 1,
+  ])('digitalRoot rejects invalid or unsafe input: %s', (input) => {
+    expect(digitalRoot(input)).toBe(0);
+  });
+
+  test('digitalRoot handles the largest safe integer', () => {
+    const result = digitalRoot(Number.MAX_SAFE_INTEGER);
+    expect(Number.isInteger(result)).toBe(true);
+    expect(result).toBeGreaterThanOrEqual(1);
+    expect(result).toBeLessThanOrEqual(9);
+  });
+
+  test.each([
+    [[29, 2, 2000], '2 2 2 6'],
+    [[29, 2, 2024], '2 2 8 3'],
+    [[29, 2, 1900], ''],
+    [[29, 2, 2023], ''],
+  ])('Gregorian leap-year boundary: %s -> %s', ([day, month, year], expected) => {
+    expect(calculateMatrixCode(day, month, year)).toBe(expected);
+  });
+
+  test.each([
+    [Number.NaN, 10, 2000],
+    [10, Number.POSITIVE_INFINITY, 2000],
+    [10, 10, Number.NEGATIVE_INFINITY],
+    [1.5, 10, 2000],
+    [10, 10, Number.MAX_SAFE_INTEGER + 1],
+  ])('calculateMatrixCode rejects invalid input: %s/%s/%s', (day, month, year) => {
+    expect(calculateMatrixCode(day, month, year)).toBe('');
+  });
+
+  test('same valid input always produces the same output', () => {
+    const input = [29, 2, 2024] as const;
+    const expected = calculateMatrixCode(...input);
+
+    for (let run = 0; run < 1000; run += 1) {
+      expect(calculateMatrixCode(...input)).toBe(expected);
+    }
+  });
+});

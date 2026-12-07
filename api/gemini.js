@@ -6,7 +6,6 @@ import { enforceRateLimit } from "../lib/rate-limit.js";
 import {
   assertRefundConfigured,
   authorizeRequest,
-  consumeCredits,
   refundCredits,
   CREDIT_COSTS,
   sendJson,
@@ -15,7 +14,8 @@ import {
   getVideoOperation,
   completeVideoOperation,
   failVideoOperation,
-  resolveOrCreateOperation,
+  consumeCredits,
+  startMagisOperation,
   completeOperation,
 } from "../lib/commercial.js";
 
@@ -256,20 +256,54 @@ async function handleVideoStart(ai, payload, userId, operationId) {
 }
 
 async function handleVideoStatus(ai, payload, userId) {
-  const operationId = requireString(
-    payload.operationId,
-    "Operation id",
-    100,
-  );
+  const uuidRe =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  let operationId =
+    typeof payload?.operationId === "string" && payload.operationId.trim()
+      ? payload.operationId.trim()
+      : null;
+  const requestId =
+    typeof payload?.requestId === "string" && payload.requestId.trim()
+      ? payload.requestId.trim()
+      : null;
 
-  if (
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-      operationId,
-    )
-  ) {
+  if (!operationId && !requestId) {
+    const error = new Error("Operation id or request id is required.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (operationId && !uuidRe.test(operationId)) {
     const error = new Error("Operation id is invalid.");
     error.statusCode = 400;
     throw error;
+  }
+
+  if (requestId && !uuidRe.test(requestId)) {
+    const error = new Error("Request id is invalid.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (!operationId && requestId) {
+    const admin = createServiceClient();
+    const { data: magisRow, error: lookupError } = await admin
+      .from("magis_operations")
+      .select("operation_id")
+      .eq("user_id", userId)
+      .eq("request_id", requestId)
+      .eq("capability", "videoStart")
+      .order("started_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (lookupError) throw lookupError;
+    if (!magisRow?.operation_id) {
+      const error = new Error("Video operation not found for request id.");
+      error.statusCode = 404;
+      throw error;
+    }
+    operationId = magisRow.operation_id;
   }
 
   const owned = await getVideoOperation(userId, operationId);
@@ -312,6 +346,7 @@ async function handleVideoStatus(ai, payload, userId) {
     );
 
     return {
+      operationId,
       done: true,
       videoUrl: `/api/video?operationId=${encodeURIComponent(operationId)}`,
     };
@@ -327,6 +362,7 @@ async function handleVideoStatus(ai, payload, userId) {
   }
 
   return {
+    operationId,
     done: Boolean(operation?.done),
     videoUrl: null,
   };
@@ -416,14 +452,24 @@ export default async function handler(req, res) {
           });
         }
 
-        const resolved = await resolveOrCreateOperation(
+        const resolved = await startMagisOperation(
           user.id,
           requestId,
           action,
+          CREDIT_COSTS[action],
         );
 
         operationId = resolved.operationId;
         magisOperation = true;
+
+        if (!resolved.allowed) {
+          const error = new Error(
+            resolved.creditStatus || "Insufficient credits.",
+          );
+          error.statusCode =
+            resolved.creditStatus === "insufficient_credits" ? 402 : 403;
+          throw error;
+        }
 
         if (resolved.status === "complete") {
           if (resolved.resultPayload == null) {
@@ -436,26 +482,16 @@ export default async function handler(req, res) {
           return sendJson(res, 200, resolved.resultPayload);
         }
 
-        if (!resolved.isNew) {
+        if (!resolved.shouldExecute) {
           return sendJson(res, 202, {
             operationId,
             status: resolved.status,
             retryable: false,
+            reconciliationRequired: resolved.status === "uncertain",
           });
         }
 
-        try {
-          await consumeCredits(user.id, operationId, action, CREDIT_COSTS[action]);
-          charged = true;
-        } catch (error) {
-          // Un 402 confirma que no se autorizó el consumo.
-          if (Number(error?.statusCode) === 402) {
-            await completeOperation(
-              user.id, operationId, "failed", null, "insufficient_credits",
-            );
-          }
-          throw error;
-        }
+        charged = true;
       }
     }
 
@@ -501,13 +537,70 @@ export default async function handler(req, res) {
 
     return sendJson(res, 200, result);
   } catch (error) {
-    if (charged && error?.reconciliationRequired !== true) {
+    const providerStatus = Number(
+      error?.statusCode ??
+      error?.status ??
+      error?.response?.status
+    );
+
+    const definitiveRejection =
+      Number.isInteger(providerStatus) &&
+      providerStatus >= 400 &&
+      providerStatus < 500 &&
+      ![408, 409, 425].includes(providerStatus);
+
+    // Once a provider call may have been accepted, an unknown outcome
+    // must be reconciled instead of refunded or blindly retried.
+    if (
+      charged &&
+      error?.reconciliationRequired !== true &&
+      !definitiveRejection
+    ) {
+      error.reconciliationRequired = true;
+      error.operationId = operationId;
+    }
+
+    if (charged && error?.reconciliationRequired === true) {
+      if (magisOperation) {
+        try {
+          await completeOperation(
+            user.id,
+            operationId,
+            "uncertain",
+            null,
+            "provider_result_uncertain",
+          );
+        } catch (stateError) {
+          console.error("MAGIS_UNCERTAIN_STATE_ERROR", {
+            operationId,
+            userId: user.id,
+            error: stateError?.message,
+          });
+        }
+      }
+
+      return sendJson(res, 503, {
+        error: "Operation status is uncertain; credits remain reserved pending reconciliation.",
+        operationId,
+        reconciliationRequired: true,
+      });
+    }
+
+    if (charged) {
       try {
-        await refundCredits(user.id, operationId, "ai_execution_failed");
+        await refundCredits(
+          user.id,
+          operationId,
+          "ai_execution_failed",
+        );
 
         if (magisOperation) {
           await completeOperation(
-            user.id, operationId, "failed", null, "ai_execution_failed",
+            user.id,
+            operationId,
+            "failed",
+            null,
+            "ai_execution_failed",
           );
         }
       } catch (refundError) {
@@ -522,25 +615,19 @@ export default async function handler(req, res) {
       }
     }
 
-    if (error?.reconciliationRequired === true) {
-      return sendJson(res, 503, {
-        error: `Video operation status is uncertain; credits remain reserved. Contact support with operation ID ${error.operationId}.`,
-        operationId: error.operationId,
-        reconciliationRequired: true,
-      });
-    }
-
     const status = Number(error?.statusCode) || 502;
     const message = status === 402
       ? "Insufficient credits."
       : status >= 500
         ? "AI service unavailable. Check server configuration and provider status."
         : String(error?.message || "Request failed.");
+
     console.error("MAGIS_API_ERROR", {
       action,
       status,
       message: error?.message,
     });
+
     return sendJson(res, status, { error: message });
   }
 }
@@ -553,20 +640,42 @@ export async function attachOperationContext(req, userId, capability, handler) {
   // 1. Leer o generar requestId
   const requestId = req.headers["x-request-id"] || crypto.randomUUID();
 
-  // 2. Resolver operación: devolver existente o crear nueva
-  const { operationId, status, isNew } = await resolveOrCreateOperation(
+  // 2. Resolve intent and debit credits in one database transaction.
+  const operation = await startMagisOperation(
     userId,
     requestId,
-    capability
+    capability,
+    CREDIT_COSTS[capability],
   );
 
-  // 3. Solo consumir créditos si es una operación nueva
-  if (isNew) {
-    await consumeCredits(userId, operationId, capability, CREDIT_COSTS[capability]);
+  const { operationId, status, isNew } = operation;
+
+  if (!operation.allowed) {
+    const error = new Error(operation.creditStatus || "Credit authorization failed.");
+    error.statusCode =
+      operation.creditStatus === "insufficient_credits" ? 402 : 403;
+    throw error;
   }
 
-  // 4. Ejecutar lógica de negocio
-  const result = await handler({ operationId, requestId, status, isNew });
+  // Do not invoke the handler again for an existing execution.
+  if (!operation.shouldExecute) {
+    return {
+      operationId,
+      requestId,
+      status,
+      isNew: false,
+      reused: true,
+      resultPayload: operation.resultPayload,
+    };
+  }
+
+  // 3. Execute business logic only after the atomic debit succeeds.
+  const result = await handler({
+    operationId,
+    requestId,
+    status,
+    isNew,
+  });
 
   return {
     operationId,

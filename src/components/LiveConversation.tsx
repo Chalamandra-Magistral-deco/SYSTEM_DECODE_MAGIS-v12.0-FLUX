@@ -6,10 +6,13 @@ import { Mic, MicOff, Volume2 } from 'lucide-react';
 
 const LiveConversation: React.FC = () => {
     const [isConnected, setIsConnected] = useState(false);
+    const [isConnecting, setIsConnecting] = useState(false);
     const [volume, setVolume] = useState(0);
     const [logs, setLogs] = useState<string[]>([]);
 
     const sessionRef = useRef<any>(null);
+    const connectingRef = useRef(false);
+    const connectionAttemptRef = useRef(0);
     const mediaStreamRef = useRef<MediaStream | null>(null);
     const inputAudioContextRef = useRef<AudioContext | null>(null);
     const outputAudioContextRef = useRef<AudioContext | null>(null);
@@ -20,6 +23,9 @@ const LiveConversation: React.FC = () => {
     const log = (msg: string) => setLogs(prev => [...prev.slice(-4), msg]);
 
     const disconnect = (message = "DISCONNECTED MANUALLY.") => {
+        connectionAttemptRef.current += 1;
+        connectingRef.current = false;
+        setIsConnecting(false);
         sessionRef.current?.close?.();
         sessionRef.current = null;
 
@@ -51,9 +57,17 @@ const LiveConversation: React.FC = () => {
     }, []);
 
     const connect = async () => {
+        if (connectingRef.current || sessionRef.current) return;
+
+        connectingRef.current = true;
+        setIsConnecting(true);
+        const attempt = ++connectionAttemptRef.current;
+
         try {
             log("INITIALIZING LIVE CONNECTION...");
             const ai = await getLiveClient();
+
+            if (attempt !== connectionAttemptRef.current) return;
 
             const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
             if (!AudioContextCtor) throw new Error("Web Audio API is unavailable.");
@@ -69,6 +83,12 @@ const LiveConversation: React.FC = () => {
             outputNodeRef.current = outputNode;
 
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+            if (attempt !== connectionAttemptRef.current) {
+                stream.getTracks().forEach(track => track.stop());
+                return;
+            }
+
             mediaStreamRef.current = stream;
 
             const session = await ai.live.connect({
@@ -82,6 +102,7 @@ const LiveConversation: React.FC = () => {
                 },
                 callbacks: {
                     onopen: () => {
+                        if (attempt !== connectionAttemptRef.current) return;
                         log("CONNECTION ESTABLISHED.");
                         setIsConnected(true);
 
@@ -124,6 +145,7 @@ const LiveConversation: React.FC = () => {
                         scriptProcessor.connect(inputCtx.destination);
                     },
                     onmessage: async (msg) => {
+                        if (attempt !== connectionAttemptRef.current) return;
                         const b64 = msg.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
                         if (!b64 || !outputAudioContextRef.current) return;
 
@@ -150,20 +172,52 @@ const LiveConversation: React.FC = () => {
                         nextStartTime += buffer.duration;
                     },
                     onclose: () => {
-                        if (sessionRef.current) {
-                            sessionRef.current = null;
-                            setIsConnected(false);
-                            log("CONNECTION CLOSED.");
-                        }
+                        if (attempt !== connectionAttemptRef.current) return;
+
+                        sessionRef.current = null;
+                        connectingRef.current = false;
+                        setIsConnecting(false);
+
+                        scriptProcessorRef.current?.disconnect();
+                        scriptProcessorRef.current = null;
+
+                        sourceRef.current?.disconnect();
+                        sourceRef.current = null;
+
+                        mediaStreamRef.current?.getTracks().forEach(track => track.stop());
+                        mediaStreamRef.current = null;
+
+                        outputNodeRef.current?.disconnect();
+                        outputNodeRef.current = null;
+
+                        void inputAudioContextRef.current?.close();
+                        inputAudioContextRef.current = null;
+
+                        void outputAudioContextRef.current?.close();
+                        outputAudioContextRef.current = null;
+
+                        setIsConnected(false);
+                        setVolume(0);
+                        log("CONNECTION CLOSED. AUDIO RESOURCES RELEASED.");
                     },
                     onerror: (e) => {
+                        if (attempt !== connectionAttemptRef.current) return;
                         log("ERROR: " + String(e));
                     }
                 }
             });
 
+            if (attempt !== connectionAttemptRef.current) {
+                session.close?.();
+                return;
+            }
+
             sessionRef.current = session;
+            connectingRef.current = false;
+            setIsConnecting(false);
         } catch (e) {
+            if (attempt !== connectionAttemptRef.current) return;
+
             disconnect();
             log("FAILED TO CONNECT: " + normalizeError(e).message);
         }
@@ -186,8 +240,13 @@ const LiveConversation: React.FC = () => {
                         <MicOff /> TERMINATE LINK
                     </button>
                 ) : (
-                    <button type="button" onClick={connect} className="flex items-center gap-2 px-8 py-3 bg-neon-cyan/20 border border-neon-cyan hover:bg-neon-cyan hover:text-black transition-all rounded uppercase tracking-widest font-bold">
-                        <Mic /> INITIALIZE NEURAL VOICE
+                    <button
+                        type="button"
+                        onClick={connect}
+                        disabled={isConnecting}
+                        className="flex items-center gap-2 px-8 py-3 bg-neon-cyan/20 border border-neon-cyan hover:bg-neon-cyan hover:text-black transition-all rounded uppercase tracking-widest font-bold disabled:opacity-50 disabled:cursor-wait"
+                    >
+                        <Mic /> {isConnecting ? "INITIALIZING..." : "INITIALIZE NEURAL VOICE"}
                     </button>
                 )}
             </div>

@@ -57,6 +57,7 @@ Configura las variables en Vercel o en el entorno que corresponda. No añadas se
 | `VITE_SUPABASE_URL` | Build del cliente | Necesaria para conectar el navegador con Supabase |
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | Build del cliente | Necesaria para autenticación desde el navegador; es una clave publicable |
 | `GEMINI_API_KEY` | Servidor | Necesaria para las operaciones Gemini/Veo |
+| `GROQ_API_KEY` | Servidor | Necesaria para texto, razonamiento y voz |
 | `SUPABASE_URL` | Servidor | URL del proyecto para las funciones API |
 | `SUPABASE_PUBLISHABLE_KEY` | Servidor | Clave pública usada por el servidor al verificar sesiones de usuario |
 | `SUPABASE_SECRET_KEY` | Servidor | Operaciones privilegiadas de créditos, feedback y compras |

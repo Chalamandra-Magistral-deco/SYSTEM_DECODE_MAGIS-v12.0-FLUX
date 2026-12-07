@@ -3,6 +3,7 @@ import {
     generateImage,
     generateVideo,
     verifyVideoStatus,
+    recoverVideoOperation,
     generateSpeech,
     analyzeVideo,
 } from '../services/geminiService';
@@ -33,7 +34,10 @@ const MediaStudio: React.FC = () => {
     const [prompt, setPrompt] = useState('');
     const [loading, setLoading] = useState(false);
     const [verifyingVideo, setVerifyingVideo] = useState(false);
-    const videoOperation = useOperation<string>();
+    const videoOperation = useOperation<string>({
+        storageKey: 'magis:active-operation:video.generate',
+        capability: 'videoStart',
+    });
     const videoOperationBusy = ['VALIDATING', 'STARTING', 'RUNNING', 'POLLING']
         .includes(videoOperation.state.status);
     const [output, setOutput] = useState<string | null>(null);
@@ -82,15 +86,49 @@ const MediaStudio: React.FC = () => {
         }
     };
 
+    useEffect(() => {
+        const { status: opStatus, requestId, operationId } = videoOperation.state;
+        if (opStatus !== 'TIMEOUT' || (!requestId && !operationId)) return;
+
+        let cancelled = false;
+        setVerifyingVideo(true);
+        setStatus('RECOVERING PREVIOUS VIDEO OPERATION...');
+        void videoOperation.recover(identity => recoverVideoOperation(identity), requestId)
+            .then(outcome => {
+                if (cancelled || !outcome) return;
+                if (outcome.status === 'READY' && outcome.result) {
+                    setOutput(outcome.result);
+                    setStatus('VIDEO GENERATION RECOVERED AND CONFIRMED COMPLETE.');
+                } else if (outcome.status === 'FAILED') {
+                    setStatus('PREVIOUS VIDEO OPERATION CONFIRMED FAILED.');
+                } else {
+                    setStatus('PREVIOUS VIDEO OPERATION IS STILL PROCESSING OR UNCERTAIN.');
+                }
+            })
+            .catch(err => {
+                if (!cancelled) setStatus(normalizeError(err).message);
+            })
+            .finally(() => {
+                if (!cancelled) setVerifyingVideo(false);
+            });
+
+        return () => {
+            cancelled = true;
+        };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
     const verifyTimedOutVideo = async () => {
         const { operationId, requestId, startedAt } = videoOperation.state;
-        if (!operationId || !requestId || startedAt === undefined) return;
+        if ((!operationId && !requestId) || !requestId || startedAt === undefined) return;
 
         setVerifyingVideo(true);
         setFeedbackMessage('');
         setStatus('VERIFYING PROVIDER STATUS...');
         try {
-            const result = await verifyVideoStatus(operationId);
+            const result = operationId
+                ? await verifyVideoStatus(operationId, requestId)
+                : await recoverVideoOperation({ requestId });
             if (result.status === 'RUNNING') {
                 setStatus('STILL PROCESSING. VERIFY AGAIN LATER; THE PROVIDER OPERATION WAS NOT CANCELLED.');
                 return;
@@ -150,17 +188,23 @@ const MediaStudio: React.FC = () => {
             if (activeTab === MediaType.VIDEO_GEN) {
                 const ratio = aspectRatio === '9:16' ? '9:16' : '16:9';
                 setStatus('WARMING UP VEO-3.1...');
-                const videoUrl = await videoOperation.run(({
+                const runner = ({
                     requestId: currentRequestId,
                     startedAt: operationStartedAt,
                     setStatus: setOperationStatus,
                     setOperationId,
                     setAttempt,
+                }: {
+                    requestId: string;
+                    startedAt: number;
+                    setStatus: (status: 'RUNNING' | 'POLLING') => void;
+                    setOperationId: (operationId: string) => void;
+                    setAttempt: (attempt: number) => void;
                 }) => {
                     requestId = currentRequestId;
                     startedAt = operationStartedAt;
                     setOperationStatus('RUNNING');
-                    return generateVideo(prompt, ratio, undefined, {
+                    return generateVideo(prompt, ratio, currentRequestId, {
                         onOperationId: id => {
                             operationId = id;
                             setOperationId(id);
@@ -170,7 +214,10 @@ const MediaStudio: React.FC = () => {
                             setAttempt(attempt);
                         },
                     });
-                }, isRetry);
+                };
+                const videoUrl = isRetry
+                    ? await videoOperation.retryTechnical(runner)
+                    : await videoOperation.startNewIntent(runner);
                 if (videoUrl === undefined) return;
                 setOutput(videoUrl);
                 setStatus('RENDER COMPLETE.');
@@ -381,11 +428,10 @@ const MediaStudio: React.FC = () => {
 
                 {activeTab === MediaType.VIDEO_GEN
                     && videoOperation.state.status === 'TIMEOUT'
-                    && feedbackEvent?.status === 'TIMEOUT'
-                    && videoOperation.state.operationId && (
+                    && (videoOperation.state.operationId || videoOperation.state.requestId) && (
                     <div className="border border-yellow-500/50 bg-yellow-950/20 p-3 text-xs text-yellow-200" aria-live="polite">
-                        <p className="font-bold">The request was accepted, but completion is not confirmed.</p>
-                        <p className="mt-1">The client timeout did not cancel the provider operation.</p>
+                        <p className="font-bold">The request may still be processing; completion is not confirmed.</p>
+                        <p className="mt-1">Verify status or retry technically using the same request identity before starting a new intent.</p>
                         <div className="flex gap-2 mt-3">
                             <button
                                 type="button"
@@ -401,7 +447,7 @@ const MediaStudio: React.FC = () => {
                                 disabled={isBusy}
                                 className="border border-yellow-400/50 px-3 py-1 hover:bg-yellow-400/20 disabled:opacity-50"
                             >
-                                START NEW GENERATION
+                                RETRY TECHNICAL
                             </button>
                         </div>
                     </div>
@@ -412,7 +458,7 @@ const MediaStudio: React.FC = () => {
                         <p>The video operation failed. No completed video was confirmed.</p>
                         <button
                             type="button"
-                            onClick={() => void handleGenerate(true)}
+                            onClick={() => void handleGenerate(false)}
                             disabled={isBusy}
                             className="mt-3 border border-neon-red px-3 py-1 hover:bg-neon-red hover:text-black disabled:opacity-50"
                         >

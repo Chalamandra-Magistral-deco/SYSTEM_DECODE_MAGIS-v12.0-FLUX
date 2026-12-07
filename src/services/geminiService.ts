@@ -1,5 +1,5 @@
 import { GoogleGenAI, Modality } from "@google/genai";
-import { normalizeError } from "../domain/errors";
+import { normalizeError, OperationError } from "../domain/errors";
 import { authenticatedFetch, parseApiResponse } from "./apiClient";
 import { createRequestId, withRequestId } from "../magis-request-id";
 
@@ -64,16 +64,23 @@ interface VideoOperationCallbacks {
     onPolling?: (attempt: number) => void;
 }
 
+const UUID_V4_RE =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export const generateVideo = async (
     prompt: string,
     aspectRatio: '16:9' | '9:16',
-    _startImageBase64?: string,
+    requestId: string,
     callbacks?: VideoOperationCallbacks
 ) => {
+    if (!UUID_V4_RE.test(requestId)) {
+        throw new OperationError('VALIDATION_ERROR', 'A valid requestId UUID v4 is required for video generation.');
+    }
+
     const start = await requestApi<{ operationId: string }>('videoStart', {
         prompt,
         aspectRatio,
-    });
+    }, requestId);
     callbacks?.onOperationId?.(start.operationId);
 
     for (let attempt = 0; attempt < 60; attempt += 1) {
@@ -85,7 +92,8 @@ export const generateVideo = async (
             videoUrl?: string | null;
         }>('videoStatus', {
             operationId: start.operationId,
-        });
+            requestId,
+        }, requestId);
 
         if (status.done) {
             if (!status.videoUrl) {
@@ -95,22 +103,72 @@ export const generateVideo = async (
         }
     }
 
-    throw normalizeError(
-        new Error('Video generation timed out. The provider operation may still be processing.')
+    throw new OperationError(
+        'TIMEOUT',
+        'Video generation timed out. The provider operation may still be processing.'
     );
 };
 
-export const verifyVideoStatus = async (operationId: string) => {
+export const verifyVideoStatus = async (operationId: string, requestId?: string) => {
     const status = await requestApi<{
+        operationId?: string;
         done: boolean;
         videoUrl?: string | null;
-    }>('videoStatus', { operationId });
+    }>('videoStatus', {
+        operationId,
+        ...(requestId ? { requestId } : {}),
+    }, requestId || createRequestId());
 
-    if (!status.done) return { status: 'RUNNING' as const };
-    if (!status.videoUrl) return { status: 'FAILED' as const };
+    if (!status.done) {
+        return {
+            status: 'RUNNING' as const,
+            operationId: status.operationId || operationId,
+        };
+    }
+    if (!status.videoUrl) {
+        return {
+            status: 'FAILED' as const,
+            operationId: status.operationId || operationId,
+        };
+    }
 
     return {
         status: 'READY' as const,
+        operationId: status.operationId || operationId,
+        videoUrl: await fetchGeneratedVideo(status.videoUrl),
+    };
+};
+
+export const recoverVideoOperation = async (identity: {
+    requestId?: string;
+    operationId?: string;
+}) => {
+    const status = await requestApi<{
+        operationId?: string;
+        done: boolean;
+        videoUrl?: string | null;
+    }>('videoStatus', {
+        ...(identity.operationId ? { operationId: identity.operationId } : {}),
+        ...(identity.requestId ? { requestId: identity.requestId } : {}),
+    }, identity.requestId || createRequestId());
+
+    const resolvedOperationId = status.operationId || identity.operationId;
+    if (!status.done) {
+        return {
+            status: 'RUNNING' as const,
+            operationId: resolvedOperationId,
+        };
+    }
+    if (!status.videoUrl) {
+        return {
+            status: 'FAILED' as const,
+            operationId: resolvedOperationId,
+        };
+    }
+
+    return {
+        status: 'READY' as const,
+        operationId: resolvedOperationId,
         videoUrl: await fetchGeneratedVideo(status.videoUrl),
     };
 };

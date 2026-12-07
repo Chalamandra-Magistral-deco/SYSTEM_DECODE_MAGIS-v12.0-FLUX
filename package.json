@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "docs:generate": "node scripts/generate-api-reference.mjs"
+    "docs:generate": "node scripts/generate-api-reference.mjs",
+    "graph:generate": "node scripts/generate-topological-graph.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.29.1",
@@ -25,6 +26,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "@vitest/coverage-v8": "5.0.4",
     "tailwindcss": "^4.3.3",
     "typescript": "~5.8.2",
     "vite": "^6.2.0",

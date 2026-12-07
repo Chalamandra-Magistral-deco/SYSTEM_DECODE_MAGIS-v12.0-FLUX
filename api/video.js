@@ -6,7 +6,7 @@ import {
   sendJson,
 } from "../lib/commercial.js";
 
-const apiKey = () => process.env.GEMINI_API_KEY || process.env.API_KEY || "";
+const apiKey = () => process.env.GEMINI_API_KEY || "";
 
 export default async function handler(req, res) {
   if (req.method !== "GET") {
