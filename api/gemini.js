@@ -469,3 +469,35 @@ export default async function handler(req, res) {
     return sendJson(res, status, { error: message });
   }
 }
+
+// ============================================================
+// Manejador de identidad de operación (Magis Protocol)
+// ============================================================
+
+export async function attachOperationContext(req, userId, capability, handler) {
+  // 1. Leer o generar requestId
+  const requestId = req.headers["x-request-id"] || crypto.randomUUID();
+
+  // 2. Resolver operación: devolver existente o crear nueva
+  const { operationId, status, isNew } = await resolveOrCreateOperation(
+    userId,
+    requestId,
+    capability
+  );
+
+  // 3. Solo consumir créditos si es una operación nueva
+  if (isNew) {
+    await consumeCredits(userId, operationId, capability);
+  }
+
+  // 4. Ejecutar lógica de negocio
+  const result = await handler({ operationId, requestId, status, isNew });
+
+  return {
+    operationId,
+    requestId,
+    status,
+    isNew,
+    ...result,
+  };
+}
