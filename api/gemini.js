@@ -15,6 +15,8 @@ import {
   getVideoOperation,
   completeVideoOperation,
   failVideoOperation,
+  resolveOrCreateOperation,
+  completeOperation,
 } from "../lib/commercial.js";
 
 const groqClient = () => {
@@ -396,7 +398,7 @@ export default async function handler(req, res) {
     if (action !== "videoStatus") {
       assertRefundConfigured();
       operationId = randomUUID();
-      await consumeCredits(client, user.id, operationId, action, CREDIT_COSTS[action]);
+      await consumeCredits(user.id, operationId, action, CREDIT_COSTS[action]);
       charged = true;
     }
 
@@ -487,7 +489,7 @@ export async function attachOperationContext(req, userId, capability, handler) {
 
   // 3. Solo consumir créditos si es una operación nueva
   if (isNew) {
-    await consumeCredits(userId, operationId, capability);
+    await consumeCredits(userId, operationId, capability, CREDIT_COSTS[capability]);
   }
 
   // 4. Ejecutar lógica de negocio
