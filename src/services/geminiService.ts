@@ -1,18 +1,26 @@
 import { GoogleGenAI, Modality } from "@google/genai";
 import { normalizeError } from "../domain/errors";
 import { authenticatedFetch, parseApiResponse } from "./apiClient";
+import { createRequestId, withRequestId } from "../magis-request-id";
 
 const requestApi = async <T extends Record<string, unknown>>(
     action: string,
-    payload: Record<string, unknown>
+    payload: Record<string, unknown>,
+    requestId: string = createRequestId()
 ): Promise<T> => {
-    const response = await authenticatedFetch('/api/gemini', {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ action, payload }),
-    });
+    const response = await authenticatedFetch(
+        '/api/gemini',
+        withRequestId(
+            {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ action, payload }),
+            },
+            requestId
+        )
+    );
 
     return parseApiResponse<T>(response, 'MAGIS API request failed.');
 };

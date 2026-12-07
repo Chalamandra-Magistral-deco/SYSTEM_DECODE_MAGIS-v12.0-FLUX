@@ -382,6 +382,7 @@ export default async function handler(req, res) {
   let client;
   let operationId;
   let charged = false;
+  let magisOperation = false;
   try {
     ({ user, client } = await authorizeRequest(req));
     if (!(await enforceRateLimit(req, res, {
@@ -397,9 +398,65 @@ export default async function handler(req, res) {
 
     if (action !== "videoStatus") {
       assertRefundConfigured();
-      operationId = randomUUID();
-      await consumeCredits(user.id, operationId, action, CREDIT_COSTS[action]);
-      charged = true;
+
+      if (action === "videoStart") {
+        // Vídeo conserva su ciclo especializado.
+        operationId = randomUUID();
+        await consumeCredits(user.id, operationId, action, CREDIT_COSTS[action]);
+        charged = true;
+      } else {
+        const requestId = req.headers["x-request-id"];
+
+        if (
+          typeof requestId !== "string" ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)
+        ) {
+          return sendJson(res, 400, {
+            error: "A valid X-Request-Id UUID v4 header is required.",
+          });
+        }
+
+        const resolved = await resolveOrCreateOperation(
+          user.id,
+          requestId,
+          action,
+        );
+
+        operationId = resolved.operationId;
+        magisOperation = true;
+
+        if (resolved.status === "complete") {
+          if (resolved.resultPayload == null) {
+            return sendJson(res, 409, {
+              error: "Operation completed, but its result is unavailable.",
+              operationId,
+            });
+          }
+
+          return sendJson(res, 200, resolved.resultPayload);
+        }
+
+        if (!resolved.isNew) {
+          return sendJson(res, 202, {
+            operationId,
+            status: resolved.status,
+            retryable: false,
+          });
+        }
+
+        try {
+          await consumeCredits(user.id, operationId, action, CREDIT_COSTS[action]);
+          charged = true;
+        } catch (error) {
+          // Un 402 confirma que no se autorizó el consumo.
+          if (Number(error?.statusCode) === 402) {
+            await completeOperation(
+              user.id, operationId, "failed", null, "insufficient_credits",
+            );
+          }
+          throw error;
+        }
+      }
     }
 
     let result;
@@ -432,11 +489,27 @@ export default async function handler(req, res) {
         return sendJson(res, 400, { error: "Unknown API action." });
     }
 
+    if (magisOperation) {
+      try {
+        await completeOperation(user.id, operationId, "complete", result);
+      } catch (error) {
+        error.reconciliationRequired = true;
+        error.operationId = operationId;
+        throw error;
+      }
+    }
+
     return sendJson(res, 200, result);
   } catch (error) {
     if (charged && error?.reconciliationRequired !== true) {
       try {
         await refundCredits(user.id, operationId, "ai_execution_failed");
+
+        if (magisOperation) {
+          await completeOperation(
+            user.id, operationId, "failed", null, "ai_execution_failed",
+          );
+        }
       } catch (refundError) {
         console.error("MAGIS_CREDIT_REFUND_ERROR", {
           operationId,

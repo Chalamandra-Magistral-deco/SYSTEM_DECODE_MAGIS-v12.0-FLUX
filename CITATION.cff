@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "Si usas este software, por favor cítalo usando este archivo."
+authors:
+  - name: "Chalamandra Magistral"
+title: "SYSTEM_DECODE_MAGIS"
+version: 0.0.0
+license: MIT
+repository-code: "https://github.com/Chalamandra-Magistral-deco/SYSTEM_DECODE_MAGIS-v12.0-FLUX"

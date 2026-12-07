@@ -48,3 +48,7 @@ Thumbs.db
 
 # Vitest reports and artifacts
 .vitest/
+
+# Allow the documented environment template
+
+!.env.example

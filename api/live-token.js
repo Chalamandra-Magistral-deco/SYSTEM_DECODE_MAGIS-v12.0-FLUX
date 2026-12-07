@@ -35,7 +35,7 @@ export default async function handler(req, res) {
     const key = requireProviderApiKey("gemini");
     assertRefundConfigured();
     operationId = randomUUID();
-    await consumeCredits(client, user.id, operationId, "live", CREDIT_COSTS.live);
+    await consumeCredits(user.id, operationId, "live", CREDIT_COSTS.live);
     charged = true;
 
     const now = Date.now();
